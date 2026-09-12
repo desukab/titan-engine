@@ -84,6 +84,24 @@ def _collect_words_for_clip(segments: list[dict[str, Any]], clip: ViralClip) -> 
     return words
 
 
+def _coerce_clip(item: Any) -> ViralClip | None:
+    if isinstance(item, ViralClip):
+        return item
+    if not isinstance(item, dict):
+        return None
+    try:
+        start = float(item.get("start", 0.0))
+        end = float(item.get("end", 0.0))
+        score = max(0.0, min(100.0, float(item.get("score", 0.0))))
+        title = str(item.get("title", "")).strip()[:80]
+        reason = str(item.get("reason", "")).strip()
+    except (TypeError, ValueError):
+        return None
+    if end <= start or not title or not reason:
+        return None
+    return ViralClip(start=start, end=end, score=score, title=title, reason=reason)
+
+
 def _resolve_source(source: str, work_root: Path, cookies_file: str | None) -> tuple[DownloadedMedia, bool]:
     session = create_session_dirs(work_root)
     if _is_url(source):
@@ -106,7 +124,16 @@ def run_pipeline(args: argparse.Namespace) -> list[Path]:
 
     try:
         asr = transcribe_with_cache(media.source_path, cache_dir=session.transcripts_dir, cpu_threads=4, num_workers=4)
-        clips = extract_top_viral_clips(asr.payload, top_k=args.top_k)
+        raw_clips = extract_top_viral_clips(asr.payload, top_k=args.top_k)
+        clips: list[ViralClip] = []
+        for item in raw_clips:
+            clip = _coerce_clip(item)
+            if clip:
+                clips.append(clip)
+            else:
+                LOGGER.warning("Skipping invalid clip item from brain output: %r", item)
+        if not clips:
+            raise BrainError("No valid clip objects returned by brain analysis")
 
         segments = asr.payload.get("segments") or []
         rendered: list[Path] = []

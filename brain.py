@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
@@ -51,20 +52,86 @@ def _prompt_for_chunk(chunk: list[dict[str, Any]]) -> str:
     )
 
 
-def _extract_json(text: str) -> dict[str, Any]:
+def _extract_json_candidates(text: str) -> list[str]:
     stripped = text.strip()
-    if stripped.startswith("```"):
-        stripped = stripped.strip("`")
-        if stripped.startswith("json"):
-            stripped = stripped[4:].strip()
-    start = stripped.find("{")
-    end = stripped.rfind("}")
-    if start == -1 or end == -1 or end < start:
-        raise BrainError("Ollama response did not include JSON")
-    try:
-        return json.loads(stripped[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise BrainError("Failed to parse Ollama JSON response") from exc
+    candidates: list[str] = [stripped]
+
+    for block in re.findall(r"```(?:json)?\s*([\s\S]*?)```", stripped, flags=re.IGNORECASE):
+        block = block.strip()
+        if block:
+            candidates.append(block)
+
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start = stripped.find(opener)
+        while start != -1:
+            depth = 0
+            in_string = False
+            escape = False
+            for idx in range(start, len(stripped)):
+                ch = stripped[idx]
+                if in_string:
+                    if escape:
+                        escape = False
+                    elif ch == "\\":
+                        escape = True
+                    elif ch == '"':
+                        in_string = False
+                    continue
+                if ch == '"':
+                    in_string = True
+                elif ch == opener:
+                    depth += 1
+                elif ch == closer:
+                    depth -= 1
+                    if depth == 0:
+                        candidate = stripped[start : idx + 1].strip()
+                        if candidate:
+                            candidates.append(candidate)
+                        break
+            start = stripped.find(opener, start + 1)
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        if candidate not in seen:
+            seen.add(candidate)
+            deduped.append(candidate)
+    return deduped
+
+
+def _parse_clips(raw: str) -> list[dict[str, Any]]:
+    for candidate in _extract_json_candidates(raw):
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+
+        if isinstance(parsed, dict):
+            clips = parsed.get("clips")
+        elif isinstance(parsed, list):
+            clips = parsed
+        else:
+            continue
+
+        if not isinstance(clips, list):
+            continue
+
+        normalized: list[dict[str, Any]] = []
+        for item in clips:
+            if isinstance(item, dict):
+                normalized.append(item)
+                continue
+            if isinstance(item, str):
+                try:
+                    nested = json.loads(item)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(nested, dict):
+                    normalized.append(nested)
+        if normalized:
+            return normalized
+
+    raise BrainError("Failed to parse Ollama clips payload")
 
 
 def _validate_clip(item: dict[str, Any]) -> ViralClip | None:
@@ -117,15 +184,11 @@ def extract_top_viral_clips(
     all_candidates: list[ViralClip] = []
     for chunk in _chunk_segments(segments):
         raw = _call_ollama(_prompt_for_chunk(chunk), model=model, endpoint=endpoint)
-        parsed = _extract_json(raw)
-        clips = parsed.get("clips")
-        if not isinstance(clips, list):
-            raise BrainError("Ollama JSON is missing 'clips' list")
+        clips = _parse_clips(raw)
         for item in clips:
-            if isinstance(item, dict):
-                clip = _validate_clip(item)
-                if clip:
-                    all_candidates.append(clip)
+            clip = _validate_clip(item)
+            if clip:
+                all_candidates.append(clip)
 
     deduped: list[ViralClip] = []
     for clip in sorted(all_candidates, key=lambda c: c.score, reverse=True):

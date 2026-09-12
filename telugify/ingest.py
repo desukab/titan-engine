@@ -14,15 +14,12 @@ def _run(cmd):
 def extract_asr_audio(src, dest_wav):
     """Extract ASR-ready audio for verbatim Telugu transcription.
 
-    Chain: highpass@120Hz (kill sub-bass rumble/BGM) → loudnorm -16 LUFS
-           → 16kHz mono PCM.
-    NOTE: NO lowpass is applied — sibilants (s/sh/ch, 4-8 kHz) are critical
-    Whisper cues; lowpass@3.6kHz destroyed Telugu verbatim accuracy.
+    Chain: vocal-focused bandpass + loudnorm → 16kHz mono PCM.
     """
     cmd = [
         config.FFMPEG, "-y", "-i", src,
         "-vn", "-ac", "1", "-ar", "16000",
-        "-af", "highpass=f=120,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=16000",
+        "-af", "highpass=f=100,lowpass=f=3600,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=16000",
         "-threads", str(THREADS),
         "-c:a", "pcm_s16le", dest_wav
     ]

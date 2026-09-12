@@ -3,8 +3,8 @@
 
 Step 1 (ASR, in asr.py): whisper-large-v3 (hosted, language="te") returns
     verbatim Telugu + per-word timestamps.
-Step 2 (this module): fast phonetic transliteration via aksharamukha (IAST)
-    → normalize diacritics to casual WhatsApp-style Tinglish → UPPERCASE.
+Step 2 (this module): syllabic transliteration via indic-transliteration
+    (ITRANS) with deep-translator fallback.
 
 Titles are rendered as ONE clean Roman line (no Telugu underlay) with
 word-by-word karaoke: each spoken word sweats Bright-Yellow over White using
@@ -164,15 +164,15 @@ def _iast_to_tinglish(iast_text):
 # ---------------------------------------------------------------------------
 # Primary transliteration: Telugu script → Tinglish
 # ---------------------------------------------------------------------------
-def _aksharamukha_tinglish(telugu_word):
-    from aksharamukha.transliterate import process
-    iast = process("Telugu", "IAST", telugu_word)
-    return _iast_to_tinglish(iast)
-
-
 def _indic_tinglish(telugu_word):
     from indic_transliteration import sanscript
     return sanscript.transliterate(telugu_word, sanscript.TELUGU, sanscript.ITRANS)
+
+
+def _deep_translator_tinglish(telugu_word):
+    from deep_translator import GoogleTranslator
+    out = GoogleTranslator(source="te", target="en").translate(telugu_word)
+    return _iast_to_tinglish((out or "").lower())
 
 
 def _word_to_tinglish(word):
@@ -189,17 +189,17 @@ def _word_to_tinglish(word):
     # Already Latin script (e.g., Whisper returned English) → emit as-is.
     if word.isascii() and word.isalpha():
         return word
-    # Telugu script → aksharamukha IAST → Tinglish.
+    # Telugu script → ITRANS phonetic transliteration.
     try:
-        out = _aksharamukha_tinglish(word)
+        out = _indic_tinglish(word)
+        out = _iast_to_tinglish(out.lower()) if any(c.isalpha() for c in out) else out
         if len(out) > 1:
             return out
     except Exception:
         pass
-    # Fallback: indic-transliteration (fast phonetic).
+    # Fallback: light translation when transliteration model misses.
     try:
-        out = _indic_tinglish(word).upper()
-        out = _iast_to_tinglish(out.lower()) if any(c.isalpha() for c in out) else out
+        out = _deep_translator_tinglish(word)
         if len(out) > 1:
             return out
     except Exception:
@@ -208,7 +208,7 @@ def _word_to_tinglish(word):
 
 
 def to_tinglish_advanced(telugu_text):
-    """Full verbatim token list → clean UPPERCASE Tinglish (max 4 words)."""
+    """Full verbatim token list → clean UPPERCASE Tinglish (max 3 words)."""
     if not telugu_text or not telugu_text.strip():
         return ""
     tokens = [
@@ -223,13 +223,13 @@ def to_tinglish_advanced(telugu_text):
     words = [w for w in words if w]
     if not words:
         return ""
-    return " ".join(words[:4]).upper()
+    return " ".join(words[:3]).upper()
 
 
 # ---------------------------------------------------------------------------
 # Cadence-aware chunking (2-4 words per line) using precise word timestamps
 # ---------------------------------------------------------------------------
-def chunk_words(words, min_words=2, max_words=4, pause_gap=0.45):
+def chunk_words(words, min_words=2, max_words=3, pause_gap=0.45):
     """Group word objects into subtitle lines matching spoken cadence.
 
     Breaks a line when: max_words reached, or a >pause_gap silence precedes
@@ -250,6 +250,9 @@ def chunk_words(words, min_words=2, max_words=4, pause_gap=0.45):
         cur.append(w)
     if cur:
         chunks.append(cur)
+    if len(chunks) >= 2 and len(chunks[-1]) < min_words:
+        chunks[-2].extend(chunks[-1])
+        chunks.pop()
     return chunks
 
 
@@ -296,7 +299,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Karaoke,Montserrat Black,72,&H00FFFFFF,&H0000E5FF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,4.0,2.0,2,40,40,300,1
+Style: Karaoke,Montserrat Black,72,&H00FFFFFF,&H0000E5FF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,6.0,1.0,2,40,40,480,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -332,7 +335,7 @@ def build_ass(segments, out_path, lang=None, include_verbatim=None):
         words = getattr(s, "words", [])
         if not words:
             continue
-        for w_chunk in chunk_words(words, min_words=1, max_words=3):
+        for w_chunk in chunk_words(words, min_words=2, max_words=3):
             ling = _window_text(w_chunk)
             if len(ling) < 1:
                 continue
@@ -355,7 +358,7 @@ def build_srt(segments, out_path):
         words = getattr(s, "words", [])
         if not words:
             continue
-        for w_chunk in chunk_words(words, min_words=1, max_words=3):
+        for w_chunk in chunk_words(words, min_words=2, max_words=3):
             ling = _window_text(w_chunk)
             if len(ling) < 1:
                 continue

@@ -1,0 +1,14 @@
+services:
+  clipbaa-backend:
+    image: clipbaa/backend:local
+    container_name: clipbaa-backend
+    environment:
+      - CLIPBAA_APP_NAME=Clipbaa
+      - CLIPBAA_APP_TITLE=Clipbaa
+
+  clipbaa-frontend:
+    image: clipbaa/frontend:local
+    container_name: clipbaa-frontend
+    environment:
+      - NEXT_PUBLIC_APP_TITLE=Clipbaa
+      - NEXT_PUBLIC_HEADER_TITLE=Clipbaa

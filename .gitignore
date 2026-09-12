@@ -1,0 +1,13 @@
+downloads/
+output_clips/
+*.mp4
+*.webm
+*.wav
+*.json
+*.srt
+*.part
+*.ytdl
+*.mkv
+source_video*
+__pycache__/
+core
